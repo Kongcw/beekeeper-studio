@@ -66,6 +66,7 @@ export interface TransportUsedQuery extends Transport {
   connectionHash: string;
   status: string;
   numberOfRecords?: BigInt;
+  executionTime?: number;
   workspaceId: number;
 }
 

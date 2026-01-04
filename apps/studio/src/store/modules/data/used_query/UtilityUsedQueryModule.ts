@@ -19,6 +19,7 @@ export const UtilUsedQueryModule: DataStore<TransportUsedQuery, DataState<Transp
       database: true,
       status: true,
       numberOfRecords: true,
+      executionTime: true,
       workspaceId: true,
       excerpt: true
     })

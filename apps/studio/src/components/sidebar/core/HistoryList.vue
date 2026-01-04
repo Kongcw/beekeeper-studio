@@ -60,13 +60,17 @@
               <!-- <input @click.stop="" type="checkbox" :value="item" class="form-control delete-checkbox" v-model="checkedHistoryQueries" v-bind:class="{ shown: checkedHistoryQueries.length > 0 }"> -->
               <div class="list-title flex-col">
                 <span class="item-text expand truncate">{{ nicelySized(item.excerpt) }}</span>
-                <span class="subtitle"><span>{{ item.numberOfRecords || 0 }} Results</span>, {{ formatTimeAgo(item) }}</span>
+                <span class="subtitle">
+                  <span>{{ item.numberOfRecords || 0 }} Results</span>
+                  <template v-if="item.executionTime">, <span>{{ formatExecutionTime(item.executionTime) }}</span></template>
+                  , {{ formatTimeAgo(item) }}
+                </span>
               </div>
             </a>
           </div>
         </div>
       </nav>
-    </div>
+    </div> 
     <!-- <div class="toolbar btn-group row flex-right" v-show="checkedHistoryQueries.length > 0">
       <a class="btn btn-link" @click="discardCheckedHistoryQueries">Cancel</a>
       <a class="btn btn-primary" :title="removeTitle" @click="removeCheckedHistoryQueries">Remove</a>
@@ -77,9 +81,26 @@
 <script>
 import _ from 'lodash'
 import TimeAgo from 'javascript-time-ago';
+import humanizeDuration from 'humanize-duration';
   import { mapState } from 'vuex'
 import ErrorAlert from '@/components/common/ErrorAlert.vue';
 import SidebarLoading from '@/components/common/SidebarLoading.vue'
+
+const shortEnglishHumanizer = humanizeDuration.humanizer({
+  language: "shortEn",
+  languages: {
+    shortEn: {
+      y: () => "y",
+      mo: () => "mo",
+      w: () => "w",
+      d: () => "d",
+      h: () => "h",
+      m: () => "m",
+      s: () => "s",
+      ms: () => "ms",
+    },
+  },
+});
 
   export default {
   components: { ErrorAlert, SidebarLoading },
@@ -112,6 +133,9 @@ import SidebarLoading from '@/components/common/SidebarLoading.vue'
       document.removeEventListener('mousedown', this.maybeUnselect)
     },
     methods: {
+      formatExecutionTime(executeTime) {
+        return (executeTime < 5000) ? `${executeTime}ms` : shortEnglishHumanizer(executeTime)
+      },
       formatTimeAgo(item) {
         const dt = _.isDate(item.updatedAt) ? item.updatedAt : new Date(item.updatedAt * 1000)
         return this.timeAgo.format(dt)

@@ -63,6 +63,27 @@
           <i class="material-icons">update</i>
           <span>{{ executeTimeText }}</span>
         </span>
+        <div
+          class="statusbar-item pending-changes"
+          v-if="pendingChangesCount > 0"
+        >
+          <x-buttons>
+            <x-button
+              class="btn btn-primary"
+              @click.prevent="$emit('apply')"
+            >
+              Apply ({{ pendingChangesCount }})
+            </x-button>
+            <x-button
+              class="btn btn-flat reset-btn"
+              @click.prevent="$emit('discard')"
+              title="Reset changes"
+            >
+              <i class="material-icons">history</i>
+              Reset
+            </x-button>
+          </x-buttons>
+        </div>
       </div>
     </template>
     <template v-else>
@@ -165,6 +186,16 @@
     </x-button>
   </statusbar>
 </template>
+
+<style lang="scss" scoped>
+  .reset-btn {
+    color: white !important;
+    i {
+      color: white !important;
+    }
+  }
+</style>
+
 <script>
 import humanizeDuration from 'humanize-duration';
 import Statusbar from '../common/StatusBar.vue';
@@ -189,7 +220,7 @@ const shortEnglishHumanizer = humanizeDuration.humanizer({
 });
 
 export default {
-  props: ['results', 'running', 'value', 'executeTime', 'wrapText', 'active', 'elapsedTime'],
+  props: ['results', 'running', 'value', 'executeTime', 'wrapText', 'active', 'elapsedTime', 'pendingChangesCount'],
   components: { Statusbar },
   data() {
     return {

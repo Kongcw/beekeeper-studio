@@ -278,6 +278,7 @@
         :query="query"
         :tab="tab"
         :binary-encoding="$bksConfig.ui.general.binaryEncoding"
+        @pending-changes-count="pendingChangesCount = $event"
       />
       <div
         class="message"
@@ -324,6 +325,9 @@
         :execute-time="executeTime"
         :elapsed-time="elapsedTime"
         :active="active"
+        :pending-changes-count="pendingChangesCount"
+        @apply="applyChanges"
+        @discard="discardChanges"
       />
     </div>
 
@@ -487,6 +491,13 @@
         </form>
       </modal>
     </portal>
+
+    <!-- Review Changes Modal -->
+    <review-changes-modal
+      :id="`review-changes-modal-${tab.id}`"
+      :sql="generatedSql"
+      @confirm="confirmApplyChanges"
+    />
   </div>
 </template>
 
@@ -511,6 +522,7 @@
   import QueryEditorStatusBar from './editor/QueryEditorStatusBar.vue'
   import rawlog from '@bksLogger'
   import ErrorAlert from './common/ErrorAlert.vue'
+  import ReviewChangesModal from './common/modals/ReviewChangesModal.vue'
   import MergeManager from '@/components/editor/MergeManager.vue'
   import { AppEvent } from '@/common/AppEvent'
   import { PropType } from 'vue'
@@ -532,7 +544,7 @@
 
   export default {
     // this.queryText holds the current editor value, always
-    components: { ResultTable, ProgressBar, ShortcutHints, QueryEditorStatusBar, ErrorAlert, MergeManager, SqlTextEditor, SurrealTextEditor, BksSuperFormatter},
+    components: { ResultTable, ProgressBar, ShortcutHints, QueryEditorStatusBar, ErrorAlert, MergeManager, SqlTextEditor, SurrealTextEditor, BksSuperFormatter, ReviewChangesModal},
     props: {
       tab: Object as PropType<TransportOpenTab>,
       active: Boolean
@@ -599,6 +611,8 @@
         warningNoty: null,
         showTransactionActiveTooltip: false,
         enteredTransactionFromIdent: false,
+        pendingChangesCount: 0,
+        generatedSql: '',
       }
     },
     computed: {
@@ -1348,7 +1362,8 @@
           // @ts-ignore
           this.executeTime = queryEndTime - queryStartTime
           let totalRows = 0
-          results.forEach((result, idx) => {
+          for (let idx = 0; idx < results.length; idx++) {
+            const result = results[idx];
             result.rowCount = result.rowCount || 0
 
             // TODO (matthew): remove truncation logic somewhere sensible
@@ -1362,11 +1377,17 @@
             const identifiedTables = identification[idx]?.tables || []
             if (identifiedTables.length > 0) {
               result.tableName = identifiedTables[0]
+              try {
+                const pks = await this.connection.getPrimaryKeys(result.tableName, this.defaultSchema);
+                result.primaryKeys = pks.map(pk => pk.columnName);
+              } catch (err) {
+                log.warn(`Failed to fetch PKs for ${result.tableName}`, err);
+              }
             } else {
               result.tableName = "mytable"
             }
             result.schema = this.defaultSchema
-          })
+          }
           this.results = Object.freeze(results);
 
           // const defaultResult = Math.max(results.length - 1, 0)
@@ -1375,20 +1396,13 @@
           console.log("non empty result", nonEmptyResult)
           this.selectedResult = nonEmptyResult === -1 ? results.length - 1 : nonEmptyResult
 
-          const lastQuery = this.$store.state['data/usedQueries']?.items?.[0]
-          const isDuplicate = lastQuery?.text?.trim() === query?.trim()
-
           const queryObj = {
             text: query,
             excerpt: query.substr(0, 250),
             numberOfRecords: totalRows,
+            executionTime: this.executeTime,
             queryId: this.query?.id,
             connectionId: this.usedConfig.id
-          }
-
-          if(lastQuery && isDuplicate){
-            queryObj.updatedAt = new Date();
-            queryObj.id = lastQuery.id;
           }
 
           this.$store.dispatch('data/usedQueries/save', queryObj)
@@ -1620,6 +1634,32 @@
             },
           }
         };
+      },
+      async applyChanges() {
+        const changes = this.$refs.table.pendingChanges;
+        try {
+          const sql = await this.connection.applyChangesSql(changes);
+          this.generatedSql = sql;
+          this.$modal.show(`review-changes-modal-${this.tab.id}`);
+        } catch (err) {
+          this.$noty.error(`Failed to generate SQL: ${err.message}`);
+        }
+      },
+      async confirmApplyChanges() {
+        const changes = this.$refs.table.pendingChanges;
+        try {
+          await this.connection.applyChanges(changes);
+          this.$noty.success("Changes applied successfully");
+          this.$refs.table.clearPendingChanges();
+          if (this.queryForExecution) {
+            await this.submitQuery(this.queryForExecution);
+          }
+        } catch (err) {
+          this.$noty.error(`Failed to apply changes: ${err.message}`);
+        }
+      },
+      discardChanges() {
+        this.$refs.table.clearPendingChanges();
       }
     },
     async mounted() {

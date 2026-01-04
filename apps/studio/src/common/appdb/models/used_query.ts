@@ -29,6 +29,9 @@ export class UsedQuery extends ApplicationEntity {
   @Column({ type:'bigint', nullable: true})
   numberOfRecords?: BigInt
 
+  @Column({ type: 'integer', nullable: true })
+  executionTime?: number
+
   @Column({ type: 'integer', nullable: false, default: -1 })
   workspaceId = -1
 

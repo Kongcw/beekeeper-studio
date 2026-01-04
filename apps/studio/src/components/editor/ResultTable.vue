@@ -79,6 +79,11 @@
         filterValue: '',
         selectedRowPosition: -1,
         hiddenFilter: true,
+        pendingChanges: {
+          updates: [],
+          inserts: [],
+          deletes: []
+        },
       }
     },
     props: ['result', 'tableHeight', 'query', 'active', 'tab', 'focus', 'binaryEncoding'],
@@ -97,6 +102,7 @@
       result() {
         // This is better than just setting data because
         // the whole dataset has changed.
+        this.clearPendingChanges()
         this.initializeTabulator()
       },
       tableHeight() {
@@ -107,11 +113,20 @@
         this.triggerFocus()
         this.scrollToRangeIfOutOfView()
       },
+      pendingChangesCount(newVal) {
+        this.$emit('pending-changes-count', newVal)
+      }
     },
     computed: {
-      ...mapState(['usedConfig', 'defaultSchema', 'connectionType', 'connection']),
+      ...mapState(['usedConfig', 'defaultSchema', 'connectionType', 'connection', 'database']),
       ...mapGetters(['isUltimate']),
       ...mapGetters('popupMenu', ['getExtraPopupMenu']),
+      dialectData() {
+        return dialectFor(this.connectionType)
+      },
+      pendingChangesCount() {
+        return this.pendingChanges.updates.length + this.pendingChanges.inserts.length + this.pendingChanges.deletes.length
+      },
       keymap() {
         return this.$vHotkeyKeymap({
           'queryEditor.copyResultSelection': this.copySelection.bind(this),
@@ -209,6 +224,13 @@
             headerMenu: columnMenu,
             resizable: 'header',
             cssClass,
+            editable: this.cellEditCheck,
+            editor: this.editorType(column.dataType),
+            editorParams: {
+              search: true,
+              allowEmpty: true,
+              binaryEncoding: this.$bksConfig.ui.general.binaryEncoding,
+            },
             ...magicStuff
           }
 
@@ -275,6 +297,103 @@
       this.registerHandlers(this.rootBindings)
     },
     methods: {
+      clearPendingChanges() {
+        this.pendingChanges = {
+          updates: [],
+          inserts: [],
+          deletes: []
+        }
+        if (this.tabulator) {
+          this.tabulator.getRows().forEach(row => {
+            row.getCells().forEach(cell => {
+              if (cell.getElement().classList.contains('edited')) {
+                cell.restoreOldValue()
+                cell.getElement().classList.remove('edited')
+              }
+            })
+          })
+        }
+      },
+      cellEditCheck(cell) {
+        if (!this.result.tableName || this.result.tableName === "mytable") return false;
+        if (!this.result.primaryKeys || this.result.primaryKeys.length === 0) return false;
+
+        // Ensure all PKs are in the result set by checking field names
+        const fieldNames = this.result.fields.map(f => f.name);
+        const allPksPresent = this.result.primaryKeys.every(pk => fieldNames.includes(pk));
+        if (!allPksPresent) return false;
+
+        return true;
+      },
+      editorType(dt) {
+        if (!dt) return 'input'
+        const ne = dt.toLowerCase()
+        if (ne === 'text' || ne === 'json' || ne === 'jsonb' || ne.includes('char')) {
+          return 'textarea'
+        }
+        switch (ne) {
+          case 'bool':
+          case 'boolean':
+            return 'list'
+          default: return 'input'
+        }
+      },
+      cellEdited(cell) {
+        if (cell.getOldValue() == cell.getValue()) {
+          return
+        }
+
+        cell.getElement().classList.add('edited')
+
+        const rowData = cell.getRow().getData()
+        const primaryKeys = this.result.primaryKeys.map(pk => {
+          // Find the field ID for this PK column name
+          const field = this.result.fields.find(f => f.name === pk);
+          return {
+            column: pk,
+            value: field ? rowData[field.id] : undefined
+          }
+        })
+
+        if (primaryKeys.some(pk => typeof pk.value === 'undefined')) {
+          this.$noty.error("Could not find primary key value in result row");
+          cell.restoreOldValue();
+          cell.getElement().classList.remove('edited');
+          return;
+        }
+
+        const column = this.result.fields.find(f => f.id === cell.getField())
+        if (!column) {
+          this.$noty.error("Could not find column metadata");
+          cell.restoreOldValue();
+          cell.getElement().classList.remove('edited');
+          return;
+        }
+
+        const pkValues = primaryKeys.map(pk => pk.value).join('-')
+        const key = `${pkValues}-${column.name}`
+
+        const currentEdit = _.find(this.pendingChanges.updates, { key: key })
+
+        if (currentEdit) {
+          currentEdit.value = cell.getValue()
+          if (currentEdit.oldValue == cell.getValue()) {
+            this.pendingChanges.updates = _.without(this.pendingChanges.updates, currentEdit)
+            cell.getElement().classList.remove('edited')
+          }
+        } else {
+          this.pendingChanges.updates.push({
+            key: key,
+            table: this.result.tableName,
+            schema: this.result.schema,
+            column: column.name,
+            columnType: column.dataType,
+            primaryKeys,
+            oldValue: cell.getOldValue(),
+            value: cell.getValue(),
+          })
+        }
+      },
       initializeTabulator() {
         if (this.tabulator) {
           this.tabulator.destroy()
@@ -316,6 +435,7 @@
             },
           },
         });
+        this.tabulator.on('cellEdited', this.cellEdited)
       },
       focusOnFilterInput() {
         this.hiddenFilter = false

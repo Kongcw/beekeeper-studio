@@ -129,7 +129,7 @@ export function applyChangesSql(changes: TableChanges, knex: any): string {
     ...buildInsertQueries(knex, changes.inserts || []),
     ...buildUpdateQueries(knex, changes.updates || []),
     ...buildDeleteQueries(knex, changes.deletes || [])
-  ].filter((i) => !!i && _.isString(i)).join(';')
+  ].filter((i) => !!i && _.isString(i)).join(';\n')
 
   if (queries.length)
     return queries.endsWith(';') ? queries : `${queries};`
@@ -246,28 +246,43 @@ export function buildInsertQueries(knex, inserts, { runAsUpsert = false, primary
 export function buildUpdateQueries(knex, updates: TableUpdate[]) {
   if (!updates) return []
 
-  return updates.map(update => {
-    const where = {}
-    const updateblob = {}
-    update.primaryKeys.forEach(({column, value}) => {
-      where[column] = value
-    })
+  // Group updates by row identifier (table + schema + PKs)
+  const groupedUpdates = _.groupBy(updates, (update) => {
+    const pkString = update.primaryKeys
+      .map((pk) => `${pk.column}:${pk.value}`)
+      .sort()
+      .join("|");
+    return `${update.dataset}|${update.schema}|${update.table}|${pkString}`;
+  });
 
-    // HACK (@day): fixes #1734. Knex reads any '?' in identifiers as a parameter, so we need to escape any that appear.
-    if (update.column.includes('?')) {
-      update.column = update.column.replaceAll('?', '\\?');
-    }
+  return Object.values(groupedUpdates).map((rowUpdates) => {
+    const firstUpdate = rowUpdates[0];
+    const where = {};
+    const updateblob = {};
 
-    updateblob[update.column] = update.value
+    firstUpdate.primaryKeys.forEach(({ column, value }) => {
+      where[column] = value;
+    });
 
-    const table = update.dataset ? `${update.dataset}.${update.table}` : update.table;
+    rowUpdates.forEach((update) => {
+      let columnName = update.column;
+      // HACK (@day): fixes #1734. Knex reads any '?' in identifiers as a parameter, so we need to escape any that appear.
+      if (columnName.includes("?")) {
+        columnName = columnName.replaceAll("?", "\\?");
+      }
+      updateblob[columnName] = update.value;
+    });
+
+    const table = firstUpdate.dataset
+      ? `${firstUpdate.dataset}.${firstUpdate.table}`
+      : firstUpdate.table;
     const query = knex(table)
-      .withSchema(update.schema)
+      .withSchema(firstUpdate.schema)
       .where(where)
       .update(updateblob)
-      .toQuery()
-    return query
-  })
+      .toQuery();
+    return query;
+  });
 }
 
 export function buildSelectQueriesFromUpdates(knex, updates: TableUpdate[]) {
