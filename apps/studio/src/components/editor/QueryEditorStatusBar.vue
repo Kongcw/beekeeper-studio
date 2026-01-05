@@ -3,7 +3,7 @@
     :active="active"
     :class="{ 'empty': !results || results.length === 0, 'query-meta': true }"
   >
-    <slot name="left-actions"></slot>
+    <slot name="left-actions" />
     <template v-if="results?.length > 0">
       <div
         class="truncate statusbar-info"
@@ -46,6 +46,7 @@
             class="truncated-rows"
             v-if="result && result.truncated"
           >/&nbsp;{{ result.totalRowCount }}</span>
+          <span class="record-suffix" v-if="runningType"> ({{ runningType }})</span>
         </div>
         <div
           class="statusbar-item affected-rows"
@@ -220,7 +221,7 @@ const shortEnglishHumanizer = humanizeDuration.humanizer({
 });
 
 export default {
-  props: ['results', 'running', 'value', 'executeTime', 'wrapText', 'active', 'elapsedTime', 'pendingChangesCount'],
+  props: ['results', 'running', 'value', 'executeTime', 'wrapText', 'active', 'elapsedTime', 'pendingChangesCount', 'runningType'],
   components: { Statusbar },
   data() {
     return {

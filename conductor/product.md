@@ -13,7 +13,7 @@ Beekeeper Studio is primarily built for:
 
 ## Key Features
 The product focuses on delivering high-value functionality, including:
-* **Advanced Querying:** An autocomplete SQL editor with syntax highlighting and a tabbed interface for efficient multitasking.
+* **Advanced Querying:** An autocomplete SQL editor with syntax highlighting, targeted execution (Run Current/Selection), and a tabbed interface for efficient multitasking.
 * **Inline Editing:** Ability to edit query results directly within the result table, with a review and apply flow for safety.
 * **Data Exploration:** Robust tools for sorting and filtering table data, along with a dedicated JSON view for complex data structures.
 * **Data Portability:** Seamless Import/Export and Backup/Restore capabilities to ensure data can be moved and protected easily.

@@ -200,10 +200,27 @@
             <x-button
               class="btn btn-primary btn-small"
               v-tooltip="'Ctrl+Enter'"
+              @click.prevent="submitCurrentQuery"
+              :disabled="this.tab.isRunning || running"
+            >
+              <x-label>Run</x-label>
+            </x-button>
+            <x-button
+              v-if="hasSelectedText"
+              class="btn btn-primary btn-small"
+              v-tooltip="'Ctrl+Shift+Enter'"
               @click.prevent="submitTabQuery"
               :disabled="this.tab.isRunning || running"
             >
-              <x-label>{{ hasSelectedText ? 'Run Selection' : 'Run' }}</x-label>
+              <x-label>Run Selection</x-label>
+            </x-button>
+            <x-button
+              class="btn btn-flat btn-small"
+              v-tooltip="'Ctrl+Alt+Enter'"
+              @click.prevent="submitAllQueries"
+              :disabled="this.tab.isRunning || running"
+            >
+              <x-label>Run All</x-label>
             </x-button>
             <x-button
               class="btn btn-primary btn-small"
@@ -212,20 +229,24 @@
             >
               <i class="material-icons">arrow_drop_down</i>
               <x-menu>
-                <x-menuitem @click.prevent="submitTabQuery">
-                  <x-label>{{ hasSelectedText ? 'Run Selection' : 'Run' }}</x-label>
-                  <x-shortcut value="Control+Enter" />
-                </x-menuitem>
                 <x-menuitem @click.prevent="submitCurrentQuery">
                   <x-label>Run Current</x-label>
+                  <x-shortcut value="Control+Enter" />
+                </x-menuitem>
+                <x-menuitem @click.prevent="submitTabQuery" :disabled="!hasSelectedText">
+                  <x-label>Run Selection</x-label>
                   <x-shortcut value="Control+Shift+Enter" />
+                </x-menuitem>
+                <x-menuitem @click.prevent="submitAllQueries">
+                  <x-label>Run All</x-label>
+                  <x-shortcut value="Control+Alt+Enter" />
                 </x-menuitem>
                 <hr>
                 <x-menuitem
                   @click.prevent="submitQueryToFile"
                   :disabled="disableRunToFile"
                 >
-                  <x-label>{{ hasSelectedText ? 'Run Selection to File' : 'Run to File' }}</x-label>
+                  <x-label>Run Selection to File</x-label>
                   <i
                     v-if="isCommunity"
                     class="material-icons menu-icon"
@@ -326,6 +347,7 @@
         :elapsed-time="elapsedTime"
         :active="active"
         :pending-changes-count="pendingChangesCount"
+        :running-type="runningType"
         @apply="applyChanges"
         @discard="discardChanges"
       />
@@ -507,9 +529,8 @@
   import Split from 'split.js'
   import Noty from 'noty'
   import { mapGetters, mapState } from 'vuex'
-  import { identify } from 'sql-query-identifier'
 
-  import { canDeparameterize, convertParamsForReplacement, deparameterizeQuery } from '../lib/db/sql_tools'
+  import { canDeparameterize, convertParamsForReplacement, deparameterizeQuery, splitQueries } from '../lib/db/sql_tools'
   import { EditorMarker } from '@/lib/editor/utils'
   import ProgressBar from './editor/ProgressBar.vue'
   import ResultTable from './editor/ResultTable.vue'
@@ -630,6 +651,7 @@
         if (this.tab.query && this.tab.query.title) {
           return this.tab.query.title;
         }
+        return null;
       },
       canManageTransactions() {
         return !this.dialectData?.disabledFeatures?.manualCommit;
@@ -730,6 +752,9 @@
           'queryEditor.submitCurrentQueryToFile': this.submitCurrentQueryToFile,
           'queryEditor.manualCommit': this.manualCommit,
           'queryEditor.manualRollback': this.manualRollback,
+          'queryEditor.submitCurrentQuery': this.submitCurrentQuery,
+          'queryEditor.submitTabQuery': this.submitTabQuery,
+          'queryEditor.submitAllQueries': this.submitAllQueries,
         })
       },
       queryParameterPlaceholders() {
@@ -781,6 +806,7 @@
           'general.save': this.triggerSave,
           'queryEditor.submitCurrentQuery': this.submitCurrentQuery,
           'queryEditor.submitTabQuery': this.submitTabQuery,
+          'queryEditor.submitAllQueries': this.submitAllQueries,
         })
 
         if(this.userKeymap === "vim") {
@@ -1271,10 +1297,18 @@
       },
       async submitTabQuery() {
         if(this.running) return;
-        const text = this.hasSelectedText ? this.editor.selection : this.unsavedText
-        this.runningType = this.hasSelectedText ? 'selection' : 'everything'
-        if (text.trim()) {
-          this.submitQuery(text)
+        if (this.hasSelectedText) {
+          this.runningType = 'selection'
+          await this.submitQuery(this.editor.selection)
+        } else {
+          this.error = 'No selection to run'
+        }
+      },
+      async submitAllQueries() {
+        if(this.running) return;
+        this.runningType = 'everything'
+        if (this.unsavedText.trim()) {
+          await this.submitQuery(this.unsavedText)
         } else {
           this.error = 'No query to run'
         }
@@ -1311,7 +1345,7 @@
         this.selectedResult = 0
         let identification = []
         try {
-          identification = identify(rawQuery, { strict: false, dialect: this.identifyDialect, identifyTables: true })
+          identification = splitQueries(rawQuery, this.identifyDialect, { strict: false, identifyTables: true })
 
           if (this.canManageTransactions && identification.some((value: IdentifyResult) => value.executionType === "TRANSACTION")) {
             const startTransaction = identification.filter((value: IdentifyResult) => value.type === "BEGIN_TRANSACTION").length
@@ -1342,7 +1376,21 @@
             }
           }
 
-          const query = this.deparameterizedQuery
+          let query = this.deparameterizedQuery
+          
+          // If we have DELIMITER commands, we need to clean them up and use a standard delimiter
+          // because the MySQL server doesn't support the DELIMITER command.
+          if (identification.some((i: IdentifyResult) => i.type === 'DELIMITER')) {
+            query = identification
+              .filter((i: IdentifyResult) => i.type !== 'DELIMITER')
+              .map((i: IdentifyResult) => {
+                let t = i.text.trim();
+                if (!t.endsWith(';')) t += ';';
+                return t;
+              })
+              .join('\n');
+          }
+
           this.$modal.hide(`parameters-modal-${this.tab.id}`)
           this.runningCount = identification.length || 1
           // Dry run is for bigquery, allows query cost estimations

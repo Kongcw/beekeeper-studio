@@ -103,9 +103,11 @@ function getSelectedQueryIndex(
   cursorIndex: number,
   cursorIndexAnchor: number
 ) {
-  for (let i = 0; i < queries.length; i++) {
-    // Find a query in between anchor and head cursors
-    if (cursorIndex !== cursorIndexAnchor) {
+  if (!queries.length) return -1;
+
+  // 1. If text is selected, find if it overlaps with any query
+  if (cursorIndex !== cursorIndexAnchor) {
+    for (let i = 0; i < queries.length; i++) {
       const isSelected = isTextSelected(
         queries[i].start,
         queries[i].end,
@@ -114,18 +116,129 @@ function getSelectedQueryIndex(
       );
       if (isSelected) return i;
     }
-    // Otherwise, find a query that sits before the cursor
-    if (cursorIndex <= queries[i].end + 1) return i;
   }
+
+  // 2. Exact match (cursor is inside a query)
+  for (let i = 0; i < queries.length; i++) {
+    if (cursorIndex >= queries[i].start && cursorIndex <= queries[i].end + 1) {
+      return i;
+    }
+  }
+
+  // 3. Before the first query
+  if (cursorIndex < queries[0].start) return 0;
+
+  // 4. After the last query
+  if (cursorIndex > queries[queries.length - 1].end) return queries.length - 1;
+
+  // 5. Between two queries - prefer the previous one
+  for (let i = 0; i < queries.length - 1; i++) {
+    if (cursorIndex > queries[i].end && cursorIndex < queries[i + 1].start) {
+      return i;
+    }
+  }
+
   return -1;
 }
 
-function splitQueries(queryText: string, dialect: Options["dialect"], paramTypes: ParamTypes) {
+function splitQueries(queryText: string, dialect: Options["dialect"], paramTypes: ParamTypes): IdentifyResult[] {
   if (_.isEmpty(queryText.trim())) {
     return [];
   }
-  const result = identify(queryText, { strict: false, dialect, paramTypes });
-  return result;
+
+  // Handle MySQL DELIMITER
+  const d = dialect as string;
+  if (d === 'mysql' || d === 'mariadb') {
+    const results: IdentifyResult[] = [];
+    let currentDelimiter = ';';
+    
+    // Regex to find DELIMITER commands
+    const delimiterRegex = /(?:^|\s)DELIMITER\s+(\S+)/gi;
+    let match;
+    let currentPos = 0;
+
+    while ((match = delimiterRegex.exec(queryText)) !== null) {
+      const matchIndex = match.index;
+      const matchText = match[0];
+      const newDelimiter = match[1];
+
+      // Process the text BEFORE the DELIMITER command
+      const textBefore = queryText.slice(currentPos, matchIndex);
+      if (textBefore.trim()) {
+        results.push(...splitByDelimiter(textBefore, currentDelimiter, dialect, currentPos, paramTypes));
+      }
+
+      // Add the DELIMITER command itself as a result
+      results.push({
+        start: matchIndex,
+        end: matchIndex + matchText.length - 1,
+        text: matchText.trim(),
+        type: 'DELIMITER' as any,
+        executionType: 'UNKNOWN' as any,
+        parameters: [],
+        tables: []
+      });
+
+      currentDelimiter = newDelimiter;
+      currentPos = matchIndex + matchText.length;
+    }
+
+    const remainingText = queryText.slice(currentPos);
+    if (remainingText.trim()) {
+      results.push(...splitByDelimiter(remainingText, currentDelimiter, dialect, currentPos, paramTypes));
+    }
+
+    return results;
+  }
+
+  return identify(queryText, { strict: false, dialect, paramTypes });
+}
+
+function splitByDelimiter(text: string, delimiter: string, dialect: any, offset: number, paramTypes: ParamTypes): IdentifyResult[] {
+  if (delimiter === ';') {
+    const results = identify(text, { strict: false, dialect, paramTypes });
+    return results.map(r => ({
+      ...r,
+      start: r.start + offset,
+      end: r.end + offset
+    }));
+  }
+
+  const results: IdentifyResult[] = [];
+  const parts = text.split(delimiter);
+  let currentOffset = offset;
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (i < parts.length - 1) {
+      if (part.trim()) {
+        results.push({
+          start: currentOffset,
+          end: currentOffset + part.length + delimiter.length - 1,
+          text: part.trim(),
+          type: 'UNKNOWN' as any,
+          executionType: 'UNKNOWN' as any,
+          parameters: [],
+          tables: []
+        });
+      }
+      currentOffset += part.length + delimiter.length;
+    } else {
+      if (part.trim()) {
+        results.push({
+          start: currentOffset,
+          end: currentOffset + part.length - 1,
+          text: part.trim(),
+          type: 'UNKNOWN' as any,
+          executionType: 'UNKNOWN' as any,
+          parameters: [],
+          tables: []
+        });
+      }
+    }
+  }
+
+  return results;
 }
 
 // State field that manages query selection
